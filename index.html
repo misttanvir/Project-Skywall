@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Laser Defence Live</title>
+  <link rel="stylesheet" href="LAD_Style.css"/>
+  <!-- Firebase SDK -->
+  <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-auth-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.1/firebase-database-compat.js"></script>
+  <!-- Face API -->
+  <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2"></script>
+</head>
+<body>
+  <!-- লগইন -->
+  <div class="login" id="login">
+    <h2>লগইন করো</h2>
+    <input type="email" id="email" placeholder="ইমেইল" value="admin@defence.com"/>
+    <input type="password" id="pass" placeholder="পাসওয়ার্ড" value="123456"/>
+    <button onclick="login()">পাসওয়ার্ড দিয়ে লগইন</button>
+    <button onclick="faceLogin()">Face Unlock</button>
+  </div>
+
+  <!-- Face Unlock -->
+  <div class="face-unlock" id="faceUnlock" style="display:none;">
+    <h2>Face Unlock</h2>
+    <video id="video" width="320" height="240" autoplay></video>
+    <canvas id="canvas" width="320" height="240" style="display:none;"></canvas>
+    <p id="faceMsg">ক্যামেরা চালু হচ্ছে...</p>
+  </div>
+
+  <!-- ড্যাশবোর্ড -->
+  <div class="dashboard" id="dashboard" style="display:none;">
+    <h1>Air Defence LIVE</h1>
+    <button onclick="logout()">লগআউট</button>
+
+    <div class="radar">
+      <div id="enemy"></div>
+    </div>
+
+    <div class="info">
+      <p>দূরত্ব: <span id="dist">0</span> cm</p>
+      <p>কোণ: <span id="ang">0</span>°</p>
+      <p id="status">SCANNING...</p>
+      <p id="msg">শত্রু ধরা পড়েনি</p>
+    </div>
+
+    <button id="fire" style="display:none;">FIRE LASER</button>
+    <p id="viewOnly" style="color:orange; display:none;">শুধু দেখতে পারবে। FIRE চাপতে Face Unlock করো।</p>
+  </div>
+
+  <script>
+    // Firebase Config
+    const firebaseConfig = {
+      apiKey: "AIzaSyBBNJicYdqkmWb9pMWkAasgeu04DfZPFJE",
+      authDomain: "project-skywall.firebaseapp.com",
+      databaseURL: "https://project-skywall-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "project-skywall",
+      storageBucket: "project-skywall.appspot.com",
+      messagingSenderId: "443681879311",
+      appId: "1:443681879311:web:c524a3807a85a50a9aba7a"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth();
+    const db = firebase.database();
+
+    let hasFullControl = false;
+
+    function login() {
+      const email = document.getElementById('email').value;
+      const pass = document.getElementById('pass').value;
+      auth.signInWithEmailAndPassword(email, pass)
+        .then(() => {
+          hasFullControl = false;
+          showDashboard();
+        })
+        .catch(err => alert("ভুল পাসওয়ার্ড: " + err.message));
+    }
+
+    async function faceLogin() {
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('faceUnlock').style.display = 'block';
+      await loadFaceModels();
+      startFaceRecognition();
+    }
+
+    function logout() {
+      auth.signOut();
+      document.getElementById('dashboard').style.display = 'none';
+      document.getElementById('login').style.display = 'block';
+      hasFullControl = false;
+    }
+
+    function showDashboard() {
+      document.getElementById('login').style.display = 'none';
+      document.getElementById('faceUnlock').style.display = 'none';
+      document.getElementById('dashboard').style.display = 'block';
+
+      if (hasFullControl) {
+        document.getElementById('fire').style.display = 'block';
+        document.getElementById('viewOnly').style.display = 'none';
+      } else {
+        document.getElementById('fire').style.display = 'none';
+        document.getElementById('viewOnly').style.display = 'block';
+      }
+
+      startListening();
+    }
+
+    // আগের loadFromUri('models') → CDN এ চেঞ্জ করো
+  async function loadFaceModels() {
+    try {
+      await faceapi.nets.ssdMobilenetv1.loadFromUri('https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model');
+      await faceapi.nets.faceLandmark68Net.loadFromUri('https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model');
+      await faceapi.nets.faceRecognitionNet.loadFromUri('https://cdn.jsdelivr.net/npm/@vladmandic/face-api/model');
+      document.getElementById('faceMsg').innerText = "মুখ দেখাও...";
+    } catch (err) {
+      document.getElementById('faceMsg').innerText = "মডেল লোড ফেল: " + err.message;
+    }
+  }
+
+function playAudio(state) {
+    const audioMap = {
+      approaching: 'https://cdn.jsdelivr.net/gh/mdn/webaudio-examples/audio-playback-rate/sounds/approaching.mp3',
+      detected: 'https://cdn.jsdelivr.net/gh/mdn/webaudio-examples/audio-playback-rate/sounds/detected.mp3',
+      destroyed: 'https://cdn.jsdelivr.net/gh/mdn/webaudio-examples/audio-playback-rate/sounds/destroyed.mp3',
+      escaping: 'https://cdn.jsdelivr.net/gh/mdn/webaudio-examples/audio-playback-rate/sounds/escaping.mp3'
+    };
+    const audio = new Audio(audioMap[state] || '');
+    audio.play().catch(() => {});
+  }
+
+    async function startFaceRecognition() {
+      const video = document.getElementById('video');
+      const displaySize = { width: 320, height: 240 };
+      faceapi.matchDimensions(document.getElementById('canvas'), displaySize);
+
+      navigator.mediaDevices.getUserMedia({ video: {} })
+        .then(stream => video.srcObject = stream)
+        .catch(err => document.getElementById('faceMsg').innerText = "ক্যামেরা অন করো: " + err.message);
+
+      setInterval(async () => {
+        const detections = await faceapi.detectAllFaces(video)
+          .withFaceLandmarks()
+          .withFaceDescriptors();
+
+        if (detections.length > 0) {
+          if (!localStorage.getItem('authorizedFace')) {
+            localStorage.setItem('authorizedFace', JSON.stringify(Array.from(detections[0].descriptor)));
+            document.getElementById('faceMsg').innerText = "তোমার মুখ সেভ হয়েছে!";
+          } else {
+            const saved = JSON.parse(localStorage.getItem('authorizedFace'));
+            const distance = faceapi.euclideanDistance(detections[0].descriptor, new Float32Array(saved));
+            if (distance < 0.6) {
+              hasFullControl = true;
+              showDashboard();
+            } else {
+              document.getElementById('faceMsg').innerText = "মুখ মিলেনি! ছবি ডাউনলোড হচ্ছে...";
+              captureIntruder();
+            }
+          }
+        }
+      }, 1000);
+    }
+
+    function captureIntruder() {
+      const video = document.getElementById('video');
+      const canvas = document.createElement('canvas');
+      canvas.width = 320; canvas.height = 240;
+      canvas.getContext('2d').drawImage(video, 0, 0);
+      canvas.toBlob(blob => {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'intruder_' + Date.now() + '.jpg';
+        a.click();
+        alert("ইনট্রুডারের ছবি ডাউনলোড হয়েছে!");
+      }, 'image/jpeg');
+    }
+
+    function startListening() {
+      db.ref('/live').on('value', (snap) => {
+        const d = snap.val() || {};
+        document.getElementById('dist').innerText = d.distance || 0;
+        document.getElementById('ang').innerText = d.angle || 0;
+        document.getElementById('status').innerText = d.state || 'SCANNING...';
+
+        const enemy = document.getElementById('enemy');
+        const dist = Math.min((d.distance || 300) / 3, 100);
+        enemy.style.transform = `rotate(${d.angle || 0}deg) translateY(-${dist}px)`;
+
+        enemy.style.background = 
+          d.state === 'destroyed' ? 'red' :
+          d.state === 'detected' ? 'orange' :
+          d.state === 'approaching' ? 'yellow' : 'lime';
+
+        const msgs = {
+          approaching: "শত্রু কাছে আসছে!",
+          detected: "শত্রু ধরা পড়েছে!",
+          destroyed: "শত্রু ধ্বংস!",
+          escaping: "শত্রু পালাচ্ছে!"
+        };
+        document.getElementById('msg').innerText = msgs[d.state] || "স্ক্যানিং...";
+
+        if (d.state && window.lastState !== d.state) {
+          playAudio(d.state);
+          window.lastState = d.state;
+        }
+      });
+    }
+
+    document.getElementById('fire').onclick = () => {
+      if (!hasFullControl) return;
+      db.ref('/control/laser').set('ON');
+      setTimeout(() => db.ref('/control/laser').set('OFF'), 2000);
+    };
+
+    function playAudio(state) {
+      const audio = new Audio(`${state}.mp3`);
+      audio.play().catch(() => {});
+    }
+  </script>
+</body>
+</html>
